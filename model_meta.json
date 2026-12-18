@@ -1,4 +1,6 @@
 {
+  "version": 2,
+  "arch": "mobilenet_v3_small_probe_knn",
   "slots": [
     "cuangoai",
     "cuatrong",
@@ -21,44 +23,31 @@
     0.224,
     0.225
   ],
-  "arch": "mobilenet_v3_small_probe",
   "quantization": "fp32",
-  "oofImageAcc": 0.6923,
-  "oofBatchAcc": 0.8462,
-  "oofPerfectSlides": 0.5833,
-  "oofComplete9BatchAcc": 0.8444,
-  "oofComplete9Perfect": 0.6,
-  "complete9Slides": 10,
+  "neighbors": 3,
+  "prototypesPerClass": 2,
+  "threshold": 0.7,
+  "slides": 12,
+  "sourceCount": 104,
+  "excluded": 5,
+  "relabelled": 8,
+  "evaluation": "4-fold grouped by slide, individual top-1; no forced assignments",
+  "oofImageAcc": 0.8283,
+  "oofCorrect": 82,
+  "oofTotal": 99,
+  "oofAboveThreshold": 56,
+  "oofCorrectAboveThreshold": 55,
   "perClassAcc": {
     "cuangoai": 0.8333,
-    "cuatrong": 0.4167,
-    "counter": 0.8333,
-    "gam": 0.5833,
-    "quay": 1.0,
-    "kho": 0.6667,
-    "tumat": 0.8333,
-    "giaymattruoc": 0.7,
-    "giaymatsau": 0.3
+    "cuatrong": 0.5,
+    "counter": 1.0,
+    "gam": 0.7,
+    "quay": 0.9167,
+    "kho": 1.0,
+    "tumat": 1.0,
+    "giaymattruoc": 0.8889,
+    "giaymatsau": 0.5556
   },
-  "candidates": [
-    {
-      "name": "mobilenet_v3_small_probe",
-      "oofImageAcc": 0.6923,
-      "oofBatchAcc": 0.8462,
-      "oofComplete9BatchAcc": 0.8444
-    },
-    {
-      "name": "mobilenet_v3_large_probe",
-      "oofImageAcc": 0.7019,
-      "oofBatchAcc": 0.8173,
-      "oofComplete9BatchAcc": 0.8444
-    },
-    {
-      "name": "mobilenet_v3_small_ft",
-      "oofImageAcc": 0.7019,
-      "oofBatchAcc": 0.7981,
-      "oofComplete9BatchAcc": 0.8
-    }
-  ],
-  "modelBytes": 3738372
+  "modelBytes": 3781770,
+  "sha256": "3543aa6bba9efc60be577cad7033aad28f84fb9be1f9c6b42fc189cd07f50d41"
 }
