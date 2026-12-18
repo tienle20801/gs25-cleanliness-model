@@ -1,0 +1,64 @@
+{
+  "slots": [
+    "cuangoai",
+    "cuatrong",
+    "counter",
+    "gam",
+    "quay",
+    "kho",
+    "tumat",
+    "giaymattruoc",
+    "giaymatsau"
+  ],
+  "inputSize": 224,
+  "mean": [
+    0.485,
+    0.456,
+    0.406
+  ],
+  "std": [
+    0.229,
+    0.224,
+    0.225
+  ],
+  "arch": "mobilenet_v3_small_probe",
+  "quantization": "fp32",
+  "oofImageAcc": 0.6923,
+  "oofBatchAcc": 0.8462,
+  "oofPerfectSlides": 0.5833,
+  "oofComplete9BatchAcc": 0.8444,
+  "oofComplete9Perfect": 0.6,
+  "complete9Slides": 10,
+  "perClassAcc": {
+    "cuangoai": 0.8333,
+    "cuatrong": 0.4167,
+    "counter": 0.8333,
+    "gam": 0.5833,
+    "quay": 1.0,
+    "kho": 0.6667,
+    "tumat": 0.8333,
+    "giaymattruoc": 0.7,
+    "giaymatsau": 0.3
+  },
+  "candidates": [
+    {
+      "name": "mobilenet_v3_small_probe",
+      "oofImageAcc": 0.6923,
+      "oofBatchAcc": 0.8462,
+      "oofComplete9BatchAcc": 0.8444
+    },
+    {
+      "name": "mobilenet_v3_large_probe",
+      "oofImageAcc": 0.7019,
+      "oofBatchAcc": 0.8173,
+      "oofComplete9BatchAcc": 0.8444
+    },
+    {
+      "name": "mobilenet_v3_small_ft",
+      "oofImageAcc": 0.7019,
+      "oofBatchAcc": 0.7981,
+      "oofComplete9BatchAcc": 0.8
+    }
+  ],
+  "modelBytes": 3738372
+}
