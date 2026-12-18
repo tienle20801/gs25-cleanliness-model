@@ -49,6 +49,10 @@
     [data-tone="warn"] { color:var(--warn); }
     [data-tone="bad"] { color:var(--bad); }
     #notice { margin:6px 0; }
+    .store-box { margin-top:12px; }
+    .store-row { display:grid; grid-template-columns:minmax(0,1fr) 44px; gap:6px; align-items:center; margin-top:4px; }
+    .store-row select { margin-top:0; }
+    #reload-stores { padding:0; border:1px solid #a9b9c8; font-size:18px; line-height:1; color:var(--blue); }
     .optin { display:flex; align-items:center; gap:8px; font-size:12px; color:var(--muted); margin:6px 0; cursor:pointer; }
     .optin input { width:16px; height:16px; accent-color:var(--blue); margin:0; }
     .review-bar { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:6px; font-size:12px; }
@@ -77,6 +81,15 @@
     <h1>Ảnh báo cáo</h1>
     <p class="small">Tự động nhận diện bằng AI.</p>
   </header>
+  <div id="store-wrap" class="store-box" hidden>
+    <label for="store" class="small">Chọn cửa hàng</label>
+    <div class="store-row">
+      <select id="store" aria-label="Chọn cửa hàng trên Slides" disabled>
+        <option value="">Đang tải danh sách cửa hàng…</option>
+      </select>
+      <button type="button" id="reload-stores" title="Tải lại danh sách cửa hàng" aria-label="Tải lại danh sách cửa hàng">↻</button>
+    </div>
+  </div>
   <input id="files" type="file" accept="image/jpeg,image/png,image/gif" multiple hidden>
   <button type="button" id="pick">
     <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>
@@ -448,7 +461,9 @@ const OnnxClassifier = (() => {
   const picker = get('pick'), files = get('files'), submit = get('insert'), clear = get('clear');
   const list = get('list'), preview = get('preview'), status = get('status'), result = get('result');
   const notice = get('notice');
-  let mode = 'idle';
+  const storeWrap = get('store-wrap'), storeSelect = get('store'), reloadStoresBtn = get('reload-stores');
+  let mode = 'idle', storesLoaded = false;
+  const storeNames = new Map();
   const maxFiles = Routing.names.size;
   const extensions = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif' };
 
@@ -472,12 +487,15 @@ const OnnxClassifier = (() => {
   function render() {
     const { assigned, duplicates, pending, ready } = Routing.plan(rows);
     const busy = mode !== 'idle';
+    const needsStore = storesLoaded && !storeSelect.value;
+    storeSelect.disabled = busy || !storesLoaded;
+    reloadStoresBtn.disabled = busy;
     picker.disabled = busy || rows.length >= maxFiles;
     clear.disabled = busy || !rows.length;
     get('empty').hidden = rows.length > 0;
     get('counter').textContent = `Đã chọn ${assigned.size}/${maxFiles} ô`;
     get('progress').value = assigned.size;
-    submit.disabled = busy || !ready;
+    submit.disabled = busy || !ready || needsStore;
     submit.textContent = mode === 'sending' ? 'Đang chèn ảnh…' :
       pending.length ? `Chèn ${pending.length} ảnh vào slide` : 'Chèn ảnh vào slide';
     for (const row of rows) {
@@ -493,8 +511,11 @@ const OnnxClassifier = (() => {
     else if (!rows.length) message(status, 'Chưa gửi ảnh lên Slides.');
     else if (duplicates.size) message(status, 'Mỗi ô chỉ nhận một ảnh trong một lượt.', 'bad');
     else if (!pending.length) message(status, 'Đã xử lý xong danh sách.', 'ok');
+    else if (needsStore) message(status, 'Chọn cửa hàng trước khi chèn.', 'warn');
     else if (!ready) message(status, 'Chọn ô cho ảnh chưa nhận diện trước khi chèn.', 'warn');
-    else message(status, 'Ảnh mới sẽ thay ảnh cũ ở các ô đã chọn.');
+    else if (storesLoaded && storeNames.has(storeSelect.value)) {
+      message(status, `Sẽ chèn vào: ${storeNames.get(storeSelect.value)}`);
+    } else message(status, 'Ảnh mới sẽ thay ảnh cũ ở các ô đã chọn.');
   }
 
   function discard(row) {
@@ -679,10 +700,52 @@ const OnnxClassifier = (() => {
   }
 
   function writeToSlide(row) {
+    const slideId = storesLoaded ? storeSelect.value : '';
     return new Promise((resolve, reject) => {
-      google.script.run.withSuccessHandler(resolve).withFailureHandler(reject)
-        .insertImageFromSidebar(row.uploadName, row.data, 'image/jpeg', row.key);
+      const runner = google.script.run.withSuccessHandler(resolve).withFailureHandler(reject);
+      if (slideId) runner.insertImageFromSidebar(row.uploadName, row.data, 'image/jpeg', row.key, slideId);
+      else runner.insertImageFromSidebar(row.uploadName, row.data, 'image/jpeg', row.key);
     });
+  }
+  function loadStores() {
+    if (!window.google?.script?.run || typeof window.google.script.run.listReportStores !== 'function') {
+      storeWrap.hidden = true;
+      storesLoaded = false;
+      return;
+    }
+    storeWrap.hidden = false;
+    storeSelect.disabled = true;
+    reloadStoresBtn.disabled = true;
+    const prev = storeSelect.value;
+    google.script.run
+      .withSuccessHandler(res => {
+        const listStores = Array.isArray(res?.stores) ? res.stores : [];
+        if (!listStores.length) {
+          storeWrap.hidden = true;
+          storesLoaded = false;
+          render();
+          return;
+        }
+        storeSelect.textContent = '';
+        storeNames.clear();
+        for (const s of listStores) {
+          const label = `${s.number}. ${s.name}`;
+          storeNames.set(s.id, label);
+          storeSelect.add(new Option(label, s.id));
+        }
+        const chosen = (prev && storeNames.has(prev) && prev) ||
+          (res.defaultSlideId && storeNames.has(res.defaultSlideId) && res.defaultSlideId) ||
+          listStores[0].id;
+        storeSelect.value = chosen;
+        storesLoaded = true;
+        render();
+      })
+      .withFailureHandler(() => {
+        storeWrap.hidden = true;
+        storesLoaded = false;
+        render();
+      })
+      .listReportStores();
   }
   async function writeWithRetry(row) {
     const delays = [1000, 2000];
@@ -742,9 +805,12 @@ const OnnxClassifier = (() => {
   picker.ondragleave = () => picker.classList.remove('drag');
   picker.ondrop = e => { e.preventDefault(); picker.classList.remove('drag'); return addFiles(Array.from(e.dataTransfer.files)); };
   clear.onclick = () => { if (mode === 'idle') { rows.slice().forEach(discard); resetMessages(); render(); } };
+  storeSelect.onchange = () => { resetMessages(); render(); };
+  reloadStoresBtn.onclick = () => { if (mode === 'idle') loadStores(); };
   submit.onclick = send;
   preview.onclose = () => preview.querySelector('img').removeAttribute('src');
   renderReview();
+  loadStores();
   render();
 })();
 </script>
