@@ -44,11 +44,15 @@
     .filename { display:block; font-size:13px; font-weight:650; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
     .remove { padding:0; font:22px/1 system-ui; color:var(--muted); }
     select { margin-top:8px; padding:0 8px; max-width:100%; width:100%; border:1px solid #a9b9c8; }
+    .confirm-slot { width:100%; margin-top:6px; background:var(--light); color:var(--blue); }
     select[aria-invalid="true"] { border-color:var(--bad); }
     [data-tone="ok"] { color:var(--ok); }
     [data-tone="warn"] { color:var(--warn); }
     [data-tone="bad"] { color:var(--bad); }
     #notice { margin:6px 0; }
+    .model-box { margin-top:6px; }
+    .model-box summary { min-height:32px; padding-block:7px; cursor:pointer; color:var(--blue); }
+    .model-box input { width:100%; margin-block:8px; }
     .store-box { margin-top:12px; }
     .store-row { display:grid; grid-template-columns:minmax(0,1fr) 44px; gap:6px; align-items:center; margin-top:4px; }
     .store-row select { margin-top:0; }
@@ -79,7 +83,12 @@
 <main>
   <header>
     <h1>Ảnh báo cáo</h1>
-    <p class="small">Tự động nhận diện bằng AI.</p>
+    <p class="small" id="model-status" role="status">Nhận diện trên máy. Ảnh chỉ được gửi khi bấm Chèn.</p>
+    <details class="model-box small">
+      <summary>Dùng mô hình V3 từ máy</summary>
+      <label for="model-file">Chọn tệp ONNX của bộ V3 trước khi thêm ảnh. Tệp chỉ dùng trong phiên này.</label>
+      <input id="model-file" type="file" accept=".onnx">
+    </details>
   </header>
   <div id="store-wrap" class="store-box" hidden>
     <label for="store" class="small">Chọn cửa hàng</label>
@@ -346,7 +355,241 @@ const PhotoMatch = (() => {
 }
 </script>
 <script id="photo-routing">
-const MODEL_URL = 'https://cdn.jsdelivr.net/gh/tienle20801/gs25-cleanliness-model@a8faec5d2369dcb6aad7da8f0127ca5f8e770f6a/model.onnx';
+const MODEL_URLS = [
+  'https://raw.githubusercontent.com/tienle20801/gs25-cleanliness-model/main/model.onnx',
+  'https://cdn.jsdelivr.net/gh/tienle20801/gs25-cleanliness-model@main/model.onnx',
+  'https://cdn.jsdelivr.net/gh/tienle20801/gs25-cleanliness-model@a8faec5d2369dcb6aad7da8f0127ca5f8e770f6a/model.onnx',
+];
+
+const PairRefiner = (() => {
+  const SLOT_CUANGOAI = 0, SLOT_CUATRONG = 1;
+  const SLOT_GIAYMATTRUOC = 7, SLOT_GIAYMATSAU = 8;
+  const REGION_SIZE = 320;
+  const EXIT_SIGN_DELTA = -1.4, NAVY_FASCIA_DELTA = 1.2;
+  const PAGE1_BAR_DELTA = 1.3, TOP_BAR_DELTA = -1.2;
+  const OCR_DOOR_DELTA = 2.2, OCR_PAPER_DELTA = 2.2;
+
+  const DOOR_INNER_PATTERNS = [
+    /\bEXIT\b/, /\bLOI\s*THOAT\b/, /CONVENIENCE\s*STORE/,
+    /CAM\s*ON\s*QUY\s*KHACH/, /HEN\s*GAP\s*LAI/,
+  ];
+  const DOOR_OUTER_PATTERNS = [/\bMUA\s*TRUOC\b/, /\bPHAN\s*LOAI\s*RAC\b/];
+  const PAPER_FRONT_PATTERNS = [
+    /DANH\s*MUC\s*KIEM\s*TRA/, /CONG\s*TY\s*TNHH\s*GS/, /\bBM02\b/,
+    /DIEU\s*KIEN\s*DE\s*CUA\s*HANG/, /CAC\s*HO\s*SO\s*CHUNG\s*TU/,
+    /GIAY\s*PHEP\s*KINH\s*DOANH/, /HO\s*SO\s*KHAM\s*SUC\s*KHOE/,
+  ];
+  const PAPER_BACK_SIGNATURE_PATTERNS = [
+    /\b(?:SM|OFC)\s*K[IY1L]\s*TEN\b/, /\bK[IY1L]\s*TEN\b.*\b(?:SM|OFC)\b/,
+    /CUA\s*HANG\s*TRUONG/, /NGUOI\s*KIEM\s*TRA/,
+  ];
+  const PAPER_BACK_SECTION_PATTERNS = [
+    /KHU\s*VUC\s*QUAY\s*COUNTER/, /KHU\s*VUC\s*KHO/, /KHU\s*VUC\s*NHA\s*VE\s*SINH/,
+    /BAO\s*QUAN\s*TRUNG\s*BAY/, /PHONG\s*CHONG\s*DONG\s*VAT/, /DEN\s*DIET\s*CON\s*TRUNG/,
+  ];
+
+  function shouldRefineDoors(probs) {
+    const pa = probs?.[SLOT_CUANGOAI] || 0, pb = probs?.[SLOT_CUATRONG] || 0;
+    return (pa + pb) >= 0.45 && Math.max(pa, pb) >= 0.20;
+  }
+  function shouldRefinePapers(probs) {
+    const pa = probs?.[SLOT_GIAYMATTRUOC] || 0, pb = probs?.[SLOT_GIAYMATSAU] || 0;
+    return (pa + pb) >= 0.45 && Math.max(pa, pb) >= 0.20;
+  }
+  function normalizeOcrText(text) {
+    if (!text) return '';
+    return String(text).normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+      .replace(/[đĐ]/g, 'D').toUpperCase().replace(/[^A-Z0-9]+/g, ' ').trim();
+  }
+  function isGreenSign(r, g, b) {
+    // Reject cyan GS25 lettering; an EXIT candidate must be distinctly greener than blue.
+    return g >= 130 && g - r >= 45 && g - b >= 35;
+  }
+  function analyzeDoorRegion(rgba, size = REGION_SIZE) {
+    if (!rgba || rgba.length !== size * size * 4) return { exitSign: false, navyFascia: false, delta: 0, cues: [] };
+    const y0 = Math.round(0.01 * size), y1 = Math.round(0.36 * size);
+    const x0 = Math.round(0.18 * size), x1 = Math.round(0.82 * size);
+    const roiH = y1 - y0, roiW = x1 - x0;
+    let exitCells = 0;
+    for (let gy = 0; gy < 8; gy++) {
+      const cy0 = y0 + Math.floor((gy * roiH) / 8), cy1 = y0 + Math.floor(((gy + 1) * roiH) / 8);
+      for (let gx = 0; gx < 12; gx++) {
+        const cx0 = x0 + Math.floor((gx * roiW) / 12), cx1 = x0 + Math.floor(((gx + 1) * roiW) / 12);
+        let gCnt = 0, wCnt = 0, total = 0;
+        for (let y = cy0; y < cy1; y++) {
+          for (let x = cx0; x < cx1; x++) {
+            const p = (y * size + x) * 4;
+            const r = rgba[p], g = rgba[p + 1], b = rgba[p + 2];
+            if (isGreenSign(r, g, b)) gCnt++;
+            if (r >= 185 && g >= 195 && b >= 185) wCnt++;
+            total++;
+          }
+        }
+        if (total && gCnt / total >= 0.14 && wCnt / total >= 0.04) exitCells++;
+      }
+    }
+    const ly0 = Math.round(0.45 * size), ly1 = Math.round(0.80 * size);
+    let lgCnt = 0, lgTot = 0;
+    for (let y = ly0; y < ly1; y++) {
+      for (let x = x0; x < x1; x++) {
+        const p = (y * size + x) * 4;
+        if (isGreenSign(rgba[p], rgba[p + 1], rgba[p + 2])) lgCnt++;
+        lgTot++;
+      }
+    }
+    const lowerGreenRatio = lgTot ? lgCnt / lgTot : 0;
+    const exitSign = exitCells >= 1 && exitCells <= 10 && lowerGreenRatio < 0.08;
+
+    const fy1 = Math.round(0.22 * size);
+    const fx0 = Math.round(0.05 * size), fx1 = Math.round(0.95 * size);
+    let navyCnt = 0, letCnt = 0, fTot = 0;
+    for (let y = 0; y < fy1; y++) {
+      for (let x = fx0; x < fx1; x++) {
+        const p = (y * size + x) * 4;
+        const r = rgba[p], g = rgba[p + 1], b = rgba[p + 2];
+        if (b >= 85 && b - r >= 38 && r <= 68 && g >= 30 && g <= 115) navyCnt++;
+        if ((r >= 195 && g >= 205 && b >= 205) || (b >= 175 && g >= 165 && r <= 95)) letCnt++;
+        fTot++;
+      }
+    }
+    const navyFascia = fTot > 0 && navyCnt / fTot >= 0.22 && letCnt / fTot >= 0.04;
+    let delta = 0;
+    const cues = [];
+    if (exitSign && !navyFascia) { delta += EXIT_SIGN_DELTA; cues.push('Vùng xanh giống biển thoát hiểm'); }
+    else if (navyFascia && !exitSign) { delta += NAVY_FASCIA_DELTA; cues.push('Vùng xanh đậm giống biển hiệu'); }
+    return { exitSign, exitCells, lowerGreenRatio, navyFascia, delta, cues };
+  }
+  function analyzePaperRegion(rgba, size = REGION_SIZE) {
+    if (!rgba || rgba.length !== size * size * 4) return { page1HeaderBar: false, topTableBar: false, delta: 0, cues: [] };
+    const y0 = Math.round(0.03 * size), y1 = Math.round(0.78 * size);
+    const x0 = Math.round(0.18 * size), x1 = Math.round(0.82 * size);
+    const bx0 = Math.round(0.22 * size), bx1 = Math.round(0.78 * size);
+    const rowLuma = [];
+    const h = y1 - y0;
+    for (let y = y0; y < y1; y++) {
+      let sum = 0;
+      for (let x = x0; x < x1; x++) {
+        const p = (y * size + x) * 4;
+        sum += 0.299 * rgba[p] + 0.587 * rgba[p + 1] + 0.114 * rgba[p + 2];
+      }
+      rowLuma.push(sum / (x1 - x0));
+    }
+    const sorted = rowLuma.slice().sort((a, b) => a - b);
+    const paperLuma = Math.max(40, sorted.length ? sorted[Math.floor(sorted.length * 0.75)] : 200);
+    const darkThresh = 0.58 * paperLuma;
+    const minH = Math.max(2, Math.round(3 * size / 320));
+    const maxH = Math.max(minH, Math.round(18 * size / 320));
+    const bars = [];
+    let start = -1;
+    for (let i = 0; i < h; i++) {
+      const y = y0 + i;
+      let dark = 0;
+      for (let x = bx0; x < bx1; x++) {
+        const p = (y * size + x) * 4;
+        const l = 0.299 * rgba[p] + 0.587 * rgba[p + 1] + 0.114 * rgba[p + 2];
+        if (l < darkThresh) dark++;
+      }
+      if (dark / (bx1 - bx0) >= 0.55) { if (start === -1) start = i; }
+      else if (start !== -1) {
+        if (i - start >= minH && i - start <= maxH) bars.push([y0 + start, y0 + i]);
+        start = -1;
+      }
+    }
+    if (start !== -1 && h - start >= minH && h - start <= maxH) bars.push([y0 + start, y0 + h]);
+
+    let page1HeaderBar = false, topTableBar = false, earliestBarY = null;
+    if (bars.length) {
+      earliestBarY = bars[0][0] / size;
+      if (earliestBarY >= 0.28 && earliestBarY <= 0.52) {
+        const uy0 = Math.max(0, Math.round((earliestBarY - 0.13) * size));
+        const uy1 = Math.max(uy0 + 1, Math.round((earliestBarY - 0.02) * size));
+        let uSum = 0, uCnt = 0;
+        for (let y = uy0; y < uy1; y++) {
+          for (let x = x0; x < x1; x++) {
+            const p = (y * size + x) * 4;
+            uSum += 0.299 * rgba[p] + 0.587 * rgba[p + 1] + 0.114 * rgba[p + 2];
+            uCnt++;
+          }
+        }
+        if (uCnt && uSum / uCnt > 0.78 * paperLuma) page1HeaderBar = true;
+      } else if (earliestBarY >= 0.02 && earliestBarY <= 0.17) {
+        topTableBar = true;
+      }
+    }
+    let delta = 0;
+    const cues = [];
+    if (page1HeaderBar) { delta += PAGE1_BAR_DELTA; cues.push('Vạch bảng giữa trang'); }
+    else if (topTableBar) { delta += TOP_BAR_DELTA; cues.push('Vạch bảng đầu trang'); }
+    return { page1HeaderBar, topTableBar, earliestBarY, delta, cues };
+  }
+  function scoreDoorOcr(topText) {
+    const norm = normalizeOcrText(topText);
+    if (!norm) return { delta: 0, cues: [], conflict: false };
+    const inner = DOOR_INNER_PATTERNS.some(p => p.test(norm));
+    const outer = DOOR_OUTER_PATTERNS.some(p => p.test(norm));
+    if (inner && outer) return { delta: 0, cues: ['OCR mâu thuẫn'], conflict: true };
+    if (inner) return { delta: -OCR_DOOR_DELTA, cues: ['EXIT/Lối thoát'], conflict: false };
+    if (outer) return { delta: OCR_DOOR_DELTA, cues: ['Mặt tiền ngoài'], conflict: false };
+    return { delta: 0, cues: [], conflict: false };
+  }
+  function scorePaperOcr(topText, bottomText) {
+    const normTop = normalizeOcrText(topText);
+    const normBot = normalizeOcrText(bottomText);
+    const normAll = `${normTop} ${normBot}`.trim();
+    const front = PAPER_FRONT_PATTERNS.some(p => p.test(normTop));
+    const sig = PAPER_BACK_SIGNATURE_PATTERNS.some(p => p.test(normBot));
+    const sec = !front && PAPER_BACK_SECTION_PATTERNS.some(p => p.test(normAll));
+    if (front && sig) return { delta: 0, cues: ['Ảnh ghép 2 mặt?'], conflict: true };
+    if (front) return { delta: OCR_PAPER_DELTA, cues: ['Danh mục kiểm tra'], conflict: false };
+    if (sig || sec) return { delta: -OCR_PAPER_DELTA, cues: [sig ? 'SM/OFC kí tên' : 'Nội dung mặt sau'], conflict: false };
+    return { delta: 0, cues: [], conflict: false };
+  }
+  function applyPairDelta(probs, idxA, idxB, delta) {
+    const out = Array.from(probs, Number);
+    if (!delta) return out;
+    const pairMass = out[idxA] + out[idxB];
+    if (pairMass <= 0) return out;
+    const pa = Math.max(1e-6, out[idxA]), pb = Math.max(1e-6, out[idxB]);
+    const logOdds = Math.max(-20, Math.min(20, Math.log(pa / pb) + delta));
+    const newPa = pairMass / (1 + Math.exp(-logOdds));
+    out[idxA] = newPa;
+    out[idxB] = pairMass - newPa;
+    return out;
+  }
+  function refineProbsWithRegion(probs, rgba, size = REGION_SIZE) {
+    const cues = [];
+    let out = Array.from(probs, Number);
+    if (shouldRefineDoors(out)) {
+      const res = analyzeDoorRegion(rgba, size);
+      if (res.delta) { out = applyPairDelta(out, SLOT_CUANGOAI, SLOT_CUATRONG, res.delta); cues.push(...res.cues); }
+    } else if (shouldRefinePapers(out)) {
+      const res = analyzePaperRegion(rgba, size);
+      if (res.delta) { out = applyPairDelta(out, SLOT_GIAYMATTRUOC, SLOT_GIAYMATSAU, res.delta); cues.push(...res.cues); }
+    }
+    return { probs: out, cue: cues.join(' · ') };
+  }
+  function refineProbsWithOcr(probs, topText = '', bottomText = '') {
+    const cues = [];
+    let out = Array.from(probs, Number), conflict = false;
+    if (shouldRefineDoors(out)) {
+      const res = scoreDoorOcr(topText);
+      conflict = res.conflict;
+      if (res.delta) out = applyPairDelta(out, SLOT_CUANGOAI, SLOT_CUATRONG, res.delta);
+      cues.push(...res.cues);
+    } else if (shouldRefinePapers(out)) {
+      const res = scorePaperOcr(topText, bottomText);
+      conflict = res.conflict;
+      if (res.delta) out = applyPairDelta(out, SLOT_GIAYMATTRUOC, SLOT_GIAYMATSAU, res.delta);
+      cues.push(...res.cues);
+    }
+    return { probs: out, cue: cues.join(' · '), conflict };
+  }
+  return {
+    REGION_SIZE, shouldRefineDoors, shouldRefinePapers, normalizeOcrText,
+    analyzeDoorRegion, analyzePaperRegion, scoreDoorOcr, scorePaperOcr,
+    applyPairDelta, refineProbsWithRegion, refineProbsWithOcr,
+  };
+})();
 
 const Routing = (() => {
   const model = JSON.parse(document.getElementById('report-templates').textContent);
@@ -354,6 +597,8 @@ const Routing = (() => {
   const names = new Map(model.slots.map(s => [s.key, s.name]));
   const patterns = model.slots.map(s => [s.key, new RegExp('^' + s.pattern + '(?=$| |[0-9(])')]);
   const library = model.templates.map(([key, base64]) => [key, Uint8Array.from(atob(base64), c => c.charCodeAt(0))]);
+  const AUTO_THRESHOLD = 0.70, MIN_SLOT_PROB = 0.16, REJECT_WEIGHT = 0.12;
+  const MIN_SUGGESTION = 0.35;
 
   function byName(fileName) {
     const base = fileName.trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
@@ -379,9 +624,128 @@ const Routing = (() => {
       }
       const prob = probs[bestIdx] || 0;
       const slot = slots[bestIdx] || '';
-      if (prob >= 0.70) return { key: slot, via: 'ai', confidence: prob };
+      if (!item.ocrConflict && prob >= AUTO_THRESHOLD) return { key: slot, via: 'ai', confidence: prob, cue: item.cue || '' };
       // When AI has scores (< 70%), do NOT fall back to filename; require manual selection.
-      return { key: '', via: 'ai-low', confidence: prob, hint: prob >= 0.35 ? slot : '' };
+      return { key: '', via: 'ai-low', confidence: prob, hint: prob >= 0.35 ? slot : '', cue: item.cue || '' };
+    });
+  }
+  function logSumExp(a, b) {
+    if (a === -Infinity) return b;
+    if (b === -Infinity) return a;
+    const m = a > b ? a : b;
+    return m + Math.log(Math.exp(a - m) + Math.exp(b - m));
+  }
+  function popcount(mask) {
+    let c = 0;
+    for (let m = mask; m; m &= m - 1) c++;
+    return c;
+  }
+  function classifyBatch(items, lockedSlots = []) {
+    const n = items.length;
+    if (!n) return [];
+    const numSlots = slots.length;
+    let lockedMask = 0;
+    for (const key of lockedSlots) {
+      const idx = slots.indexOf(key);
+      if (idx >= 0) lockedMask |= 1 << idx;
+    }
+    const totalContext = popcount(lockedMask) + n;
+    // Incomplete reports, uncertain double pages or duplicate locks are not a 1:1 set.
+    if (totalContext !== numSlots || lockedSlots.length !== numSlots - n ||
+        items.some(item => item.ocrConflict || !item.probs || item.probs.length !== numSlots)) {
+      return classifyTop1(items);
+    }
+
+    const independent = classifyTop1(items);
+    // Strong duplicates require review, not reassignment. Don't use them as evidence for other slots.
+    const occupied = new Set(lockedSlots);
+    for (const { key } of independent) {
+      if (!key) continue;
+      if (occupied.has(key)) return independent;
+      occupied.add(key);
+    }
+    const candidates = items.map(({ probs }) => {
+      const choices = [];
+      for (let s = 0; s < numSlots; s++) {
+        if (probs[s] >= MIN_SLOT_PROB) choices.push([s, Math.log(probs[s])]);
+      }
+      return choices;
+    });
+
+    const numMasks = 1 << numSlots;
+    const logReject = Math.log(REJECT_WEIGHT);
+    const vit = Array.from({ length: n + 1 }, () => new Float64Array(numMasks).fill(-Infinity));
+    const backMask = Array.from({ length: n + 1 }, () => new Int32Array(numMasks).fill(-1));
+    const backSlot = Array.from({ length: n + 1 }, () => new Int8Array(numMasks).fill(-1));
+    const fwd = Array.from({ length: n + 1 }, () => new Float64Array(numMasks).fill(-Infinity));
+    vit[0][lockedMask] = 0;
+    fwd[0][lockedMask] = 0;
+
+    for (let i = 0; i < n; i++) {
+      const cand = candidates[i];
+      const vi = vit[i], vi1 = vit[i + 1], bm1 = backMask[i + 1], bs1 = backSlot[i + 1];
+      const fi = fwd[i], fi1 = fwd[i + 1];
+      for (let mask = 0; mask < numMasks; mask++) {
+        const fs = fi[mask];
+        if (fs === -Infinity) continue;
+        const vs = vi[mask];
+        const rv = vs + logReject;
+        if (rv > vi1[mask]) { vi1[mask] = rv; bm1[mask] = mask; bs1[mask] = -1; }
+        fi1[mask] = logSumExp(fi1[mask], fs + logReject);
+        for (let k = 0; k < cand.length; k++) {
+          const s = cand[k][0], lp = cand[k][1], bit = 1 << s;
+          if (mask & bit) continue;
+          const nm = mask | bit, nv = vs + lp;
+          if (nv > vi1[nm]) { vi1[nm] = nv; bm1[nm] = mask; bs1[nm] = s; }
+          fi1[nm] = logSumExp(fi1[nm], fs + lp);
+        }
+      }
+    }
+
+    let endMask = 0;
+    for (let m = 1; m < numMasks; m++) if (vit[n][m] > vit[n][endMask]) endMask = m;
+    const mapSlots = new Int8Array(n);
+    for (let i = n - 1, cur = endMask; i >= 0; i--) {
+      mapSlots[i] = backSlot[i + 1][cur];
+      cur = backMask[i + 1][cur];
+    }
+
+    const bwd = Array.from({ length: n + 1 }, () => new Float64Array(numMasks).fill(-Infinity));
+    let logZ = -Infinity;
+    for (let m = 0; m < numMasks; m++) {
+      if (fwd[n][m] !== -Infinity) { bwd[n][m] = 0; logZ = logSumExp(logZ, fwd[n][m]); }
+    }
+    for (let i = n - 1; i >= 0; i--) {
+      const cand = candidates[i];
+      const bi = bwd[i], bi1 = bwd[i + 1];
+      for (let mask = 0; mask < numMasks; mask++) {
+        let total = bi1[mask] !== -Infinity ? bi1[mask] + logReject : -Infinity;
+        for (let k = 0; k < cand.length; k++) {
+          const s = cand[k][0], lp = cand[k][1], bit = 1 << s;
+          if (mask & bit) continue;
+          const nxt = bi1[mask | bit];
+          if (nxt !== -Infinity) total = logSumExp(total, lp + nxt);
+        }
+        bi[mask] = total;
+      }
+    }
+
+    return items.map((item, i) => {
+      const top = independent[i], slot = mapSlots[i];
+      if (top.key || slot < 0) return top;
+      const confidence = item.probs[slot];
+      // A large conditional probability by elimination isn't enough on its own.
+      if (confidence < MIN_SUGGESTION || occupied.has(slots[slot])) return top;
+      const lp = Math.log(confidence), bit = 1 << slot;
+      let num = -Infinity;
+      for (let mask = 0; mask < numMasks; mask++) {
+        if ((mask & bit) || fwd[i][mask] === -Infinity) continue;
+        const nxt = bwd[i + 1][mask | bit];
+        if (nxt !== -Infinity) num = logSumExp(num, fwd[i][mask] + lp + nxt);
+      }
+      const batchConfidence = Math.exp(num - logZ);
+      if (!(batchConfidence >= 0.60)) return top;
+      return { key: slots[slot], via: 'ai-batch', confidence, batchConfidence, cue: item.cue || '' };
     });
   }
   function plan(rows) {
@@ -393,30 +757,61 @@ const Routing = (() => {
     }
     const pending = rows.filter(row => row.phase !== 'sent');
     const ready = pending.length > 0 && rows.length <= names.size && duplicates.size === 0 &&
-      pending.every(row => row.phase === 'ready' && names.has(row.key));
+      pending.every(row => row.phase === 'ready' && names.has(row.key) && row.via !== 'ai-batch');
     return { assigned, duplicates, pending, ready };
   }
-  return { slots, names, byName, identify, classifyTop1, plan };
+  return { slots, names, byName, identify, classifyTop1, classifyBatch, plan };
 })();
 
 const OnnxClassifier = (() => {
   const INPUT_SIZE = 224;
   const MEAN = [0.485, 0.456, 0.406];
   const STD = [0.229, 0.224, 0.225];
+  const V3_SHA256 = 'V3_DIGEST_PENDING';
+  const V2_SHA256 = '3543aa6bba9efc60be577cad7033aad28f84fb9be1f9c6b42fc189cd07f50d41';
   let sessionPromise = null;
+  let version = '';
+
+  async function loadBytes(bytes, allowV2 = false) {
+    if (!bytes?.byteLength || bytes.byteLength > 12 * 1024 * 1024) throw new Error('Kích thước mô hình không hợp lệ.');
+    const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+    const sha = Array.from(hash, x => x.toString(16).padStart(2, '0')).join('');
+    if (sha !== V3_SHA256 && !(allowV2 && sha === V2_SHA256)) {
+      throw new Error('Tệp không khớp phiên bản V3 của bảng chèn ảnh này.');
+    }
+    if (typeof ort === 'undefined') throw new Error('Chưa tải được ONNX Runtime. Hãy kiểm tra kết nối.');
+    ort.env.wasm.numThreads = 1;
+    ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/';
+    const session = await ort.InferenceSession.create(new Uint8Array(bytes), { executionProviders: ['wasm'] });
+    version = sha === V3_SHA256 ? 'V3' : 'V2 (dự phòng)';
+    return session;
+  }
+
+  async function useLocal(file) {
+    if (!file?.size || file.size > 12 * 1024 * 1024) throw new Error('Cần tệp ONNX V3 dưới 12 MB.');
+    const session = await loadBytes(await file.arrayBuffer());
+    const previous = sessionPromise;
+    sessionPromise = Promise.resolve(session);
+    if (previous) previous.then(old => old?.release()).catch(e => console.warn('ONNX cleanup failed', e));
+    return version;
+  }
 
   async function getSession() {
-    if (!MODEL_URL || typeof ort === 'undefined') return null;
+    if (typeof ort === 'undefined') return null;
     if (!sessionPromise) {
       sessionPromise = (async () => {
-        try {
-          ort.env.wasm.numThreads = 1;
-          ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/';
-          return await ort.InferenceSession.create(MODEL_URL, { executionProviders: ['wasm'] });
-        } catch (err) {
-          console.warn('ONNX load failed, falling back to PhotoMatch:', err);
-          return null;
+        for (const [index, url] of MODEL_URLS.entries()) {
+          const controller = new AbortController();
+          const timeout = setTimeout(() => controller.abort(), 12000);
+          try {
+            const response = await fetch(url, { signal: controller.signal });
+            if (!response.ok) throw new Error('HTTP ' + response.status);
+            return await loadBytes(await response.arrayBuffer(), index === MODEL_URLS.length - 1);
+          } catch (err) {
+            console.warn('ONNX load failed for', url, err);
+          } finally { clearTimeout(timeout); }
         }
+        return null;
       })();
     }
     return sessionPromise;
@@ -437,20 +832,92 @@ const OnnxClassifier = (() => {
   async function classifyPixels(rgba) {
     const session = await getSession();
     if (!session) return null;
-    const plane = INPUT_SIZE * INPUT_SIZE;
-    const data = new Float32Array(3 * plane);
-    for (let i = 0; i < plane; i++) {
-      const p = i * 4;
-      data[i] = (rgba[p] / 255 - MEAN[0]) / STD[0];
-      data[plane + i] = (rgba[p + 1] / 255 - MEAN[1]) / STD[1];
-      data[2 * plane + i] = (rgba[p + 2] / 255 - MEAN[2]) / STD[2];
+    try {
+      const plane = INPUT_SIZE * INPUT_SIZE;
+      const data = new Float32Array(3 * plane);
+      for (let i = 0; i < plane; i++) {
+        const p = i * 4;
+        data[i] = (rgba[p] / 255 - MEAN[0]) / STD[0];
+        data[plane + i] = (rgba[p + 1] / 255 - MEAN[1]) / STD[1];
+        data[2 * plane + i] = (rgba[p + 2] / 255 - MEAN[2]) / STD[2];
+      }
+      const tensor = new ort.Tensor('float32', data, [1, 3, INPUT_SIZE, INPUT_SIZE]);
+      const out = await session.run({ input: tensor });
+      const logits = out.logits.data;
+      if (logits.length !== Routing.slots.length || !logits.every(Number.isFinite)) {
+        throw new Error('Kết quả ONNX không hợp lệ.');
+      }
+      return softmax(logits);
+    } catch (err) {
+      console.warn('ONNX inference failed, falling back to PhotoMatch:', err);
+      return null;
     }
-    const tensor = new ort.Tensor('float32', data, [1, 3, INPUT_SIZE, INPUT_SIZE]);
-    const out = await session.run({ input: tensor });
-    return softmax(out.logits.data);
   }
 
-  return { INPUT_SIZE, getSession, classifyPixels };
+  return { INPUT_SIZE, getSession, classifyPixels, useLocal, get version() { return version; } };
+})();
+
+const OcrHelper = (() => {
+  const TESSERACT_CDN = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
+  const TIMEOUT_MS = 5000;
+  let workerPromise = null;
+
+  async function withTimeout(promise, ms) {
+    let timer;
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('OCR timeout')), ms);
+    });
+    try { return await Promise.race([promise, timeout]); }
+    finally { clearTimeout(timer); }
+  }
+  function loadScript() {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return Promise.resolve(null);
+    if (window.Tesseract?.createWorker) return Promise.resolve(window.Tesseract);
+    return new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = TESSERACT_CDN;
+      s.async = true;
+      s.onload = () => resolve(window.Tesseract || null);
+      s.onerror = () => reject(new Error('Tesseract load failed'));
+      document.head?.appendChild(s);
+    });
+  }
+  async function getWorker() {
+    if (!workerPromise) {
+      workerPromise = (async () => {
+        try {
+          const lib = await withTimeout(loadScript(), TIMEOUT_MS);
+          if (!lib?.createWorker) return null;
+          const loading = lib.createWorker('vie+eng');
+          try { return await withTimeout(loading, 15000); }
+          catch (err) {
+            // A worker can finish starting after our deadline. Don't leave it running.
+            loading.then(worker => worker.terminate()).catch(() => {});
+            throw err;
+          }
+        } catch (err) {
+          console.warn('Không tải được OCR, dùng kết quả nhận diện ảnh.', err);
+          return null;
+        }
+      })();
+    }
+    return workerPromise;
+  }
+  async function recognizeCrop(dataUrl) {
+    if (!dataUrl) return '';
+    const worker = await getWorker();
+    if (!worker) return '';
+    try {
+      const res = await withTimeout(worker.recognize(dataUrl), TIMEOUT_MS);
+      return res?.data?.text || '';
+    } catch (err) {
+      console.warn('Không đọc được chữ, dùng kết quả nhận diện ảnh.', err);
+      workerPromise = Promise.resolve(null);
+      Promise.resolve(worker.terminate()).catch(e => console.warn('OCR shutdown failed', e));
+      return '';
+    }
+  }
+  return { recognizeCrop };
 })();
 </script>
 <script id="report-ui">
@@ -460,7 +927,7 @@ const OnnxClassifier = (() => {
   const rows = [];
   const picker = get('pick'), files = get('files'), submit = get('insert'), clear = get('clear');
   const list = get('list'), preview = get('preview'), status = get('status'), result = get('result');
-  const notice = get('notice');
+  const notice = get('notice'), modelFile = get('model-file'), modelStatus = get('model-status');
   const storeWrap = get('store-wrap'), storeSelect = get('store'), reloadStoresBtn = get('reload-stores');
   let mode = 'idle', storesLoaded = false;
   const storeNames = new Map();
@@ -477,8 +944,9 @@ const OnnxClassifier = (() => {
     if (row.error) return [row.error, 'bad'];
     const label = key => Routing.names.get(key);
     if (row.via === 'manual') return [row.key ? 'Bạn đã chọn ô' : 'Cần chọn ô', row.key ? 'ok' : 'warn'];
-    if (row.via === 'ai') return [`AI nhận diện (${Math.round((row.confidence || 0) * 100)}%)`, 'ok'];
-    if (row.via === 'ai-low') return [row.hint ? `AI đoán: ${label(row.hint)} (${Math.round((row.confidence || 0) * 100)}%) · chọn ô để xác nhận` : `AI chưa chắc chắn (${Math.round((row.confidence || 0) * 100)}%) · chọn ô`, 'warn'];
+    if (row.via === 'ai') return [`AI nhận diện${row.cue ? ' · ' + row.cue : ''} (${Math.round((row.confidence || 0) * 100)}%)`, 'ok'];
+    if (row.via === 'ai-batch') return [`Gợi ý theo lô${row.cue ? ' · ' + row.cue : ''} (${Math.round((row.confidence || 0) * 100)}%) · cần kiểm tra`, 'warn'];
+    if (row.via === 'ai-low') return [row.hint ? `AI đoán: ${label(row.hint)}${row.cue ? ' · ' + row.cue : ''} (${Math.round((row.confidence || 0) * 100)}%) · chọn ô để xác nhận` : `AI chưa chắc chắn${row.cue ? ' · ' + row.cue : ''} (${Math.round((row.confidence || 0) * 100)}%) · chọn ô`, 'warn'];
     if (row.via === 'conflict') return [`Tên: ${label(row.byName)}. Ảnh giống ${label(row.hint)}.`, 'warn'];
     if (row.via === 'photo') return ['Khớp ảnh mẫu', 'ok'];
     if (row.via === 'name') return ['Theo tên tệp · kiểm tra lại', 'warn'];
@@ -490,6 +958,7 @@ const OnnxClassifier = (() => {
     const needsStore = storesLoaded && !storeSelect.value;
     storeSelect.disabled = busy || !storesLoaded;
     reloadStoresBtn.disabled = busy;
+    modelFile.disabled = busy || rows.length > 0;
     picker.disabled = busy || rows.length >= maxFiles;
     clear.disabled = busy || !rows.length;
     get('empty').hidden = rows.length > 0;
@@ -502,16 +971,21 @@ const OnnxClassifier = (() => {
       const repeated = duplicates.has(row.key);
       row.select.disabled = busy || row.phase === 'sent';
       row.remove.disabled = busy;
+      row.confirm.hidden = row.via !== 'ai-batch' || row.phase !== 'ready' || repeated;
+      row.confirm.disabled = busy || row.confirm.hidden;
+      if (!row.confirm.hidden) row.confirm.textContent = 'Xác nhận: ' + Routing.names.get(row.key);
       row.select.setAttribute('aria-invalid', String(repeated || !row.key));
       const info = repeated ? ['Trùng ô · đổi ô hoặc bỏ bớt ảnh', 'bad'] : sourceText(row);
       message(row.info, ...info);
     }
-    if (mode === 'scanning') message(status, 'Đang so khớp trên máy…');
+    if (mode === 'model') message(status, 'Đang kiểm tra mô hình trên máy…');
+    else if (mode === 'scanning') message(status, 'Đang so khớp trên máy…');
     else if (mode === 'sending') message(status, `Đã chèn ${rows.length - pending.length}/${rows.length} ảnh.`);
     else if (!rows.length) message(status, 'Chưa gửi ảnh lên Slides.');
     else if (duplicates.size) message(status, 'Mỗi ô chỉ nhận một ảnh trong một lượt.', 'bad');
     else if (!pending.length) message(status, 'Đã xử lý xong danh sách.', 'ok');
     else if (needsStore) message(status, 'Chọn cửa hàng trước khi chèn.', 'warn');
+    else if (pending.some(r => r.via === 'ai-batch')) message(status, 'Xác nhận từng gợi ý hoặc chọn ô khác trước khi chèn.', 'warn');
     else if (!ready) message(status, 'Chọn ô cho ảnh chưa nhận diện trước khi chèn.', 'warn');
     else if (storesLoaded && storeNames.has(storeSelect.value)) {
       message(status, `Sẽ chèn vào: ${storeNames.get(storeSelect.value)}`);
@@ -577,9 +1051,21 @@ const OnnxClassifier = (() => {
   }
   toggleReview.onclick = () => { reviewPanel.hidden = !reviewPanel.hidden; renderReview(); };
 
-  function makeRow({ name, url, decision, sigBase64 }) {
+  // Retain only scores and cues. Never keep the OCR canvases on the long-lived rows.
+  function refreshAssignments() {
+    const scored = rows.filter(row => row.ai && row.phase === 'ready' && row.via !== 'manual');
+    if (!scored.length) return;
+    const locked = rows.filter(row => row.key && !scored.includes(row)).map(row => row.key);
+    const decisions = Routing.classifyBatch(scored.map(row => row.ai), locked);
+    scored.forEach((row, i) => {
+      Object.assign(row, decisions[i]);
+      row.select.value = row.key;
+    });
+  }
+
+  function makeRow({ name, url, decision, sigBase64, ai }) {
     const uploadName = name.replace(/\.(png|gif)$/i, '.jpg');
-    const row = { uploadName, data: url.slice(jpegPrefix.length), sigBase64, ...decision, corrected: false, phase: 'ready', error: '' };
+    const row = { uploadName, data: url.slice(jpegPrefix.length), sigBase64, ai, ...decision, corrected: false, phase: 'ready', error: '' };
     const node = document.createElement('li');
     const header = document.createElement('div'); header.className = 'photo';
     const thumb = document.createElement('button'); thumb.className = 'thumb';
@@ -597,18 +1083,25 @@ const OnnxClassifier = (() => {
     details.append(title, info);
     const remove = document.createElement('button'); remove.className = 'remove';
     remove.textContent = '×'; remove.setAttribute('aria-label', `Bỏ ${name} khỏi danh sách`);
-    remove.onclick = () => { if (mode === 'idle') { discard(row); resetMessages(); render(); } };
+    remove.onclick = () => { if (mode === 'idle') { discard(row); refreshAssignments(); resetMessages(); render(); } };
     const select = document.createElement('select');
     select.setAttribute('aria-label', `Ô cho ${name}`);
     select.add(new Option('Chọn hạng mục…', ''));
     for (const [key, label] of Routing.names) select.add(new Option(label, key));
     select.value = row.key;
-    select.onchange = () => {
-      row.key = select.value; row.via = 'manual'; row.corrected = Boolean(select.value); row.error = '';
-      resetMessages(); render();
+    const confirm = document.createElement('button');
+    confirm.type = 'button'; confirm.className = 'confirm-slot'; confirm.hidden = true;
+    function accept(key, corrected) {
+      if (mode !== 'idle' || row.phase !== 'ready') return;
+      row.key = key; row.via = 'manual'; row.corrected = corrected; row.error = '';
+      refreshAssignments(); resetMessages(); render();
+    }
+    select.onchange = () => accept(select.value, Boolean(select.value));
+    confirm.onclick = () => {
+      if (row.via === 'ai-batch' && !confirm.disabled) accept(row.key, false);
     };
-    header.append(thumb, details, remove); node.append(header, select); list.append(node);
-    rows.push(Object.assign(row, { node, select, remove, info }));
+    header.append(thumb, details, remove); node.append(header, select, confirm); list.append(node);
+    rows.push(Object.assign(row, { node, select, remove, info, confirm }));
   }
 
   // Cache the preview and upload from the same decode, before the source file can change.
@@ -652,7 +1145,7 @@ const OnnxClassifier = (() => {
       const sig = PhotoMatch.fingerprint(grid);
       const sigBase64 = sig ? bytesToBase64(sig) : '';
       const decision = Routing.identify(grid, file.name, approvedTemplates());
-      let aiPixels = null;
+      let aiPixels = null, regionPixels = null, ocrTopCanvas = null, ocrBotCanvas = null;
       if (decision.via !== 'photo' && decision.via !== 'conflict') {
         const aiCanvas = document.createElement('canvas');
         aiCanvas.width = aiCanvas.height = OnnxClassifier.INPUT_SIZE;
@@ -660,8 +1153,27 @@ const OnnxClassifier = (() => {
         aiCtx.imageSmoothingQuality = 'high';
         aiCtx.drawImage(img, 0, 0, OnnxClassifier.INPUT_SIZE, OnnxClassifier.INPUT_SIZE);
         aiPixels = aiCtx.getImageData(0, 0, OnnxClassifier.INPUT_SIZE, OnnxClassifier.INPUT_SIZE).data;
+
+        const rCanvas = document.createElement('canvas');
+        rCanvas.width = rCanvas.height = PairRefiner.REGION_SIZE;
+        const rCtx = rCanvas.getContext('2d', { willReadFrequently: true });
+        rCtx.imageSmoothingQuality = 'high';
+        rCtx.drawImage(img, 0, 0, PairRefiner.REGION_SIZE, PairRefiner.REGION_SIZE);
+        regionPixels = rCtx.getImageData(0, 0, PairRefiner.REGION_SIZE, PairRefiner.REGION_SIZE).data;
+
+        const makeCropCanvas = (yFrac, hFrac) => {
+          const c = document.createElement('canvas');
+          const scale = Math.min(1, 800 / img.naturalWidth, 1200 / (img.naturalHeight * hFrac));
+          c.width = Math.max(1, Math.round(img.naturalWidth * scale));
+          c.height = Math.max(1, Math.round(img.naturalHeight * hFrac * scale));
+          const cx = c.getContext('2d');
+          cx.drawImage(img, 0, img.naturalHeight * yFrac, img.naturalWidth, img.naturalHeight * hFrac, 0, 0, c.width, c.height);
+          return c;
+        };
+        ocrTopCanvas = makeCropCanvas(0, 0.42);
+        ocrBotCanvas = makeCropCanvas(0.52, 0.48);
       }
-      return { name: file.name, url: prepareJpeg(img), decision, aiPixels, sigBase64 };
+      return { name: file.name, url: prepareJpeg(img), decision, aiPixels, regionPixels, ocrTopCanvas, ocrBotCanvas, sigBase64 };
     } finally { URL.revokeObjectURL(url); }
   }
 
@@ -683,18 +1195,49 @@ const OnnxClassifier = (() => {
       const needAi = decoded.filter(item => item.aiPixels);
       if (needAi.length) {
         message(status, 'Đang nhận diện ảnh bằng AI…');
-        const probsList = [];
+        const refinedItems = [];
         for (const item of needAi) {
-          probsList.push(await OnnxClassifier.classifyPixels(item.aiPixels));
+          const scores = await OnnxClassifier.classifyPixels(item.aiPixels);
+          if (!scores) continue; // Only this photo falls back to its original decision.
+          const { probs, cue } = PairRefiner.refineProbsWithRegion(scores, item.regionPixels);
+          item.ai = { probs, cue, ocrConflict: false };
+          refinedItems.push(item);
         }
-        if (probsList.every(Boolean)) {
-          const aiDecisions = Routing.classifyTop1(
-            needAi.map((item, idx) => ({ probs: probsList[idx], fileName: item.name }))
-          );
-          needAi.forEach((item, idx) => { item.decision = aiDecisions[idx]; });
+        if (OnnxClassifier.version) message(modelStatus, 'Đang dùng AI ' + OnnxClassifier.version + ' trên máy.');
+        if (refinedItems.length < needAi.length) {
+          errors.push('Một số ảnh chưa chạy được AI, vui lòng kiểm tra ô theo tên tệp.');
+        }
+        if (refinedItems.length) {
+          // Free OCR only for ambiguous door/paper pairs (<85% pair leader or colliding top-1).
+          const topCounts = new Map();
+          for (const ri of [...rows.map(r => r.ai).filter(Boolean), ...refinedItems.map(item => item.ai)]) {
+            let b = 0;
+            for (let j = 1; j < ri.probs.length; j++) if (ri.probs[j] > ri.probs[b]) b = j;
+            topCounts.set(b, (topCounts.get(b) || 0) + 1);
+          }
+          for (const { ai: ri, ocrTopCanvas, ocrBotCanvas } of refinedItems) {
+            const isDoor = PairRefiner.shouldRefineDoors(ri.probs);
+            const isPaper = PairRefiner.shouldRefinePapers(ri.probs);
+            if (!isDoor && !isPaper) continue;
+            const pairTop = isDoor ? Math.max(ri.probs[0], ri.probs[1]) : Math.max(ri.probs[7], ri.probs[8]);
+            const topIdx = isDoor ? (ri.probs[0] >= ri.probs[1] ? 0 : 1) : (ri.probs[7] >= ri.probs[8] ? 7 : 8);
+            if (pairTop >= 0.85 && (topCounts.get(topIdx) || 0) < 2) continue;
+            const topUrl = ocrTopCanvas?.toDataURL ? ocrTopCanvas.toDataURL('image/jpeg', 0.85) : '';
+            const botUrl = isPaper && ocrBotCanvas?.toDataURL ? ocrBotCanvas.toDataURL('image/jpeg', 0.85) : '';
+            message(status, 'Đang đọc chữ trên ảnh cửa và phiếu kiểm tra…');
+            const topText = await OcrHelper.recognizeCrop(topUrl);
+            const botText = isPaper ? await OcrHelper.recognizeCrop(botUrl) : '';
+            if (topText || botText) {
+              const ocrRes = PairRefiner.refineProbsWithOcr(ri.probs, topText, botText);
+              ri.probs = ocrRes.probs;
+              ri.ocrConflict = ocrRes.conflict;
+              if (ocrRes.cue) ri.cue = [ri.cue, ocrRes.cue].filter(Boolean).join(' · ');
+            }
+          }
         }
       }
       for (const item of decoded) makeRow(item);
+      refreshAssignments();
       if (errors.length) message(notice, errors.join(' · '), 'bad');
     } finally { mode = 'idle'; render(); }
   }
@@ -797,6 +1340,17 @@ const OnnxClassifier = (() => {
     } finally { mode = 'idle'; render(); }
   }
 
+  modelFile.onchange = async () => {
+    if (mode !== 'idle' || rows.length || !modelFile.files?.length) return;
+    const file = modelFile.files[0]; modelFile.value = '';
+    mode = 'model'; resetMessages(); render();
+    try {
+      const version = await OnnxClassifier.useLocal(file);
+      message(modelStatus, 'Đã xác minh AI ' + version + ' trên máy.', 'ok');
+    } catch (error) {
+      message(notice, 'Không đổi mô hình. ' + error.message, 'bad');
+    } finally { mode = 'idle'; render(); }
+  };
   picker.onclick = () => files.click();
   files.onchange = () => { const batch = Array.from(files.files); files.value = ''; return addFiles(batch); };
   document.addEventListener('dragover', e => e.preventDefault());

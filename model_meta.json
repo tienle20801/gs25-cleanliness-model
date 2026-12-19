@@ -1,6 +1,11 @@
 {
-  "version": 2,
-  "arch": "mobilenet_v3_small_probe_knn",
+  "version": 3,
+  "arch": "mobilenet_v3_small_spatial_probe_knn_k3",
+  "pooling": "spatial",
+  "poolWeights": {
+    "top": 0.65,
+    "low": 0.55
+  },
   "slots": [
     "cuangoai",
     "cuatrong",
@@ -25,29 +30,140 @@
   ],
   "quantization": "fp32",
   "neighbors": 3,
-  "prototypesPerClass": 2,
+  "prototypesPerClass": 3,
+  "regularizationC": 3.0,
   "threshold": 0.7,
-  "slides": 12,
-  "sourceCount": 104,
-  "excluded": 5,
-  "relabelled": 8,
-  "evaluation": "4-fold grouped by slide, individual top-1; no forced assignments",
-  "oofImageAcc": 0.8283,
-  "oofCorrect": 82,
-  "oofTotal": 99,
-  "oofAboveThreshold": 56,
-  "oofCorrectAboveThreshold": 55,
-  "perClassAcc": {
-    "cuangoai": 0.8333,
-    "cuatrong": 0.5,
-    "counter": 1.0,
-    "gam": 0.7,
-    "quay": 0.9167,
-    "kho": 1.0,
-    "tumat": 1.0,
-    "giaymattruoc": 0.8889,
-    "giaymatsau": 0.5556
+  "slides": 41,
+  "stores": 20,
+  "sourceCount": 380,
+  "included": 308,
+  "holdout": "VN0291",
+  "reviewSha256": "eed090d28621c8a910f84bdbc30510861483f7491813d7838f2aa2c2fdb31fdd",
+  "excluded": 72,
+  "swapped": 26,
+  "relabelled": 7,
+  "countsByClass": {
+    "cuangoai": 40,
+    "cuatrong": 39,
+    "counter": 40,
+    "gam": 36,
+    "quay": 40,
+    "kho": 39,
+    "tumat": 32,
+    "giaymattruoc": 21,
+    "giaymatsau": 21
   },
-  "modelBytes": 3781770,
-  "sha256": "3543aa6bba9efc60be577cad7033aad28f84fb9be1f9c6b42fc189cd07f50d41"
+  "evaluation": "5-fold grouped by store_id, individual top-1; no forced assignments",
+  "oofImageAcc": 0.9026,
+  "oofCorrect": 278,
+  "oofTotal": 308,
+  "oofAboveThreshold": 241,
+  "oofCorrectAboveThreshold": 238,
+  "oofAutoPrecision": 0.9876,
+  "perClassAcc": {
+    "cuangoai": 0.925,
+    "cuatrong": 0.7949,
+    "counter": 0.975,
+    "gam": 0.9444,
+    "quay": 0.925,
+    "kho": 0.8462,
+    "tumat": 1.0,
+    "giaymattruoc": 0.9048,
+    "giaymatsau": 0.7619
+  },
+  "withRegion": {
+    "label": "onnx_plus_region",
+    "ocrConflicts": 0,
+    "oofImageAcc": 0.8929,
+    "oofCorrect": 275,
+    "oofTotal": 308,
+    "oofAboveThreshold": 243,
+    "oofCorrectAboveThreshold": 240,
+    "oofAutoPrecision": 0.9877,
+    "perClassAcc": {
+      "cuangoai": 0.925,
+      "cuatrong": 0.7949,
+      "counter": 0.975,
+      "gam": 0.9444,
+      "quay": 0.925,
+      "kho": 0.8462,
+      "tumat": 1.0,
+      "giaymattruoc": 0.7619,
+      "giaymatsau": 0.7619
+    },
+    "batchAssignedCorrect": 259,
+    "batchAssignedAcc": 0.8409,
+    "batchAutoCount": 243,
+    "batchSuggestedCount": 19,
+    "batchSuggestedCorrect": 19
+  },
+  "withRegionAndOcr": {
+    "label": "onnx_plus_region_rapidocr",
+    "ocrConflicts": 0,
+    "oofImageAcc": 0.8961,
+    "oofCorrect": 276,
+    "oofTotal": 308,
+    "oofAboveThreshold": 247,
+    "oofCorrectAboveThreshold": 244,
+    "oofAutoPrecision": 0.9879,
+    "perClassAcc": {
+      "cuangoai": 0.925,
+      "cuatrong": 0.8205,
+      "counter": 0.975,
+      "gam": 0.9444,
+      "quay": 0.925,
+      "kho": 0.8462,
+      "tumat": 1.0,
+      "giaymattruoc": 0.8095,
+      "giaymatsau": 0.7143
+    },
+    "batchAssignedCorrect": 260,
+    "batchAssignedAcc": 0.8442,
+    "batchAutoCount": 247,
+    "batchSuggestedCount": 16,
+    "batchSuggestedCorrect": 16
+  },
+  "batchEval": {
+    "assignedCorrect": 258,
+    "assignedAcc": 0.8377,
+    "autoCount": 241,
+    "suggestedCount": 20,
+    "suggestedCorrect": 20
+  },
+  "candidates": [
+    {
+      "name": "mobilenet_v3_small_probe_knn",
+      "oofImageAcc": 0.8831,
+      "oofAutoPrecision": 0.9702,
+      "cuatrong": 0.7436,
+      "giaymatsau": 0.7619,
+      "batchAssignedAcc": 0.8117
+    },
+    {
+      "name": "mobilenet_v3_small_spatial_probe_knn",
+      "oofImageAcc": 0.9026,
+      "oofAutoPrecision": 0.9915,
+      "cuatrong": 0.7692,
+      "giaymatsau": 0.7619,
+      "batchAssignedAcc": 0.8149
+    },
+    {
+      "name": "mobilenet_v3_small_spatial_probe_knn_c2",
+      "oofImageAcc": 0.9026,
+      "oofAutoPrecision": 0.9912,
+      "cuatrong": 0.7692,
+      "giaymatsau": 0.7619,
+      "batchAssignedAcc": 0.7987
+    },
+    {
+      "name": "mobilenet_v3_small_spatial_probe_knn_k3",
+      "oofImageAcc": 0.9026,
+      "oofAutoPrecision": 0.9876,
+      "cuatrong": 0.7949,
+      "giaymatsau": 0.7619,
+      "batchAssignedAcc": 0.8377
+    }
+  ],
+  "modelBytes": 3970185,
+  "sha256": "88470485cc57c68823a85901a51feba8263c003b806428f2509939193a33d4f8"
 }
